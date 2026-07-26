@@ -6,7 +6,7 @@ import {
   ShieldAlert, CheckCircle2, Paperclip, MessageSquare, Layers, Zap,
 } from "lucide-react";
 
-const API_BASE = "https://conversational-ragagent-production.up.railway.app";
+const API_BASE = "ragagent-backend-643122500993.us-central1.run.app"
 
 const COLORS = {
   bg: "#08080f",
