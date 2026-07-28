@@ -498,13 +498,41 @@ export default function RAGAgentUI() {
       const res = await fetch(`${API_BASE}/upload`, { method: "POST", body: form });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Upload failed");
-      setUploadStage(4);
+
+      // Backend now returns immediately with status "processing" instead of
+      // waiting for ingestion to finish inline (this removed the old 504
+      // timeout on large PDFs). Poll /upload/status until it's actually ready.
       setThreadId(data.thread_id);
-      setUploadedFile({ name: data.filename, chunks: data.chunks_stored });
-      setMessages((m) => [
-        ...m,
-        { role: "system", content: `Attached "${data.filename}" — ${data.chunks_stored} chunk${data.chunks_stored > 1 ? "s" : ""} indexed for this conversation.` },
-      ]);
+
+      const POLL_INTERVAL_MS = 2500;
+      const MAX_POLL_MS = 5 * 60 * 1000; // 5 min ceiling so a stuck poll doesn't run forever
+      const startTime = Date.now();
+
+      // eslint-disable-next-line no-constant-condition
+      while (true) {
+        if (Date.now() - startTime > MAX_POLL_MS) {
+          throw new Error("Ingestion is taking longer than expected. Please try again shortly.");
+        }
+        await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+        const statusRes = await fetch(`${API_BASE}/upload/status/${data.thread_id}`);
+        const statusData = await statusRes.json();
+        if (!statusRes.ok) throw new Error(statusData.detail || "Could not check upload status");
+
+        if (statusData.status === "ready") {
+          setUploadStage(4);
+          setUploadedFile({ name: statusData.filename, chunks: statusData.chunks_stored });
+          setMessages((m) => [
+            ...m,
+            { role: "system", content: `Attached "${statusData.filename}" — ${statusData.chunks_stored} chunk${statusData.chunks_stored > 1 ? "s" : ""} indexed for this conversation.` },
+          ]);
+          break;
+        }
+        if (statusData.status === "error") {
+          throw new Error(statusData.error || "Ingestion failed");
+        }
+        // status === "processing" - keep polling, advance the visual stage a bit
+        setUploadStage((s) => (s < 3 ? s + 1 : s));
+      }
     } catch (err) {
       setMessages((m) => [...m, { role: "system", content: `Upload failed: ${err.message}` }]);
     } finally {
