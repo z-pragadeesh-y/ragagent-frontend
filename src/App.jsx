@@ -7,7 +7,6 @@ import {
 } from "lucide-react";
 
 const API_BASE = "https://ragagent-backend-643122500993.us-central1.run.app";
-
 const COLORS = {
   bg: "#08080f",
   sidebarBg: "#0b0b14",
@@ -31,14 +30,29 @@ const COLORS = {
   amber: "#fbbf24",
 };
 
-const STAGES = [
-  { key: "rewrite", label: "Rewrite", icon: Sparkles },
-  { key: "route", label: "Route", icon: GitBranch },
-  { key: "retrieve", label: "Retrieve", icon: Search },
-  { key: "grade", label: "Rerank", icon: ScanSearch },
-  { key: "generate", label: "Generate", icon: Database },
-  { key: "guard", label: "Guardrails", icon: ShieldCheck },
-];
+// Priority 2: maps the REAL node keys the backend streams over SSE
+// (main.py's NODE_STAGE_META) to an icon. This replaces the old fixed
+// 6-stage STAGES array + setTimeout-driven fake progress - the Inspector
+// now renders exactly the nodes that actually ran, in the order they
+// actually ran, for THIS question (direct_answer questions skip retrieval
+// entirely; out_of_scope stops early; a failed grading pass shows
+// reformulate_query -> retrieve appearing a second time).
+const NODE_META = {
+  rewrite: { icon: Sparkles },
+  injection_guard: { icon: ShieldAlert },
+  router: { icon: GitBranch },
+  direct_answer: { icon: MessageSquare },
+  retrieve: { icon: Search },
+  decompose_retrieve: { icon: Search },
+  check_relevance: { icon: ScanSearch },
+  grade_documents: { icon: ScanSearch },
+  reformulate_query: { icon: Zap },
+  generate: { icon: Database },
+  citation: { icon: FileText },
+  scope_guard: { icon: ShieldCheck },
+  out_of_scope: { icon: X },
+  update_history: { icon: Layers },
+};
 
 const UPLOAD_STAGES = ["Uploading", "Processing", "Chunking", "Embedding", "Indexed"];
 
@@ -180,41 +194,39 @@ function ThinkingWave() {
   );
 }
 
-function useStagedProgress(active) {
-  const [stageIndex, setStageIndex] = useState(-1);
-  useEffect(() => {
-    if (!active) {
-      setStageIndex(-1);
-      return;
-    }
-    setStageIndex(0);
-    const timings = [500, 700, 900, 700, 1400, 500];
-    let i = 0;
-    let timer;
-    const advance = () => {
-      i += 1;
-      if (i < STAGES.length) {
-        setStageIndex(i);
-        timer = setTimeout(advance, timings[i]);
-      }
-    };
-    timer = setTimeout(advance, timings[0]);
-    return () => clearTimeout(timer);
-  }, [active]);
-  return stageIndex;
-}
+/* ---------------- Pipeline Inspector (Priority 2: driven by real SSE node events) ---------------- */
+// `nodes` is the live, variable-length list built from actual "node" SSE
+// events for the CURRENT question: [{ key, label, data }, ...] in the exact
+// order the backend's graph.stream() produced them. `active` means the
+// stream hasn't sent "final"/"cache_hit" yet, so the last node is still
+// "current" (pulsing) rather than done. There is no fixed stage count
+// anymore - a direct_answer turn renders a short list, a reformulate_query
+// retry renders retrieve appearing twice, matching what actually happened.
+function PipelineInspector({ active, nodes, cacheHit, summary }) {
+  if (cacheHit) {
+    return (
+      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 0" }}>
+        <Zap size={13} color={COLORS.emerald} />
+        <span style={{ fontSize: 12.5, color: COLORS.emerald }}>Answered from semantic cache - no pipeline nodes ran</span>
+      </div>
+    );
+  }
+  if (!nodes || nodes.length === 0) {
+    return (
+      <div style={{ fontSize: 12.5, color: COLORS.textMuted, padding: "4px 0" }}>
+        Waiting for the first pipeline event…
+      </div>
+    );
+  }
 
-/* ---------------- Pipeline Inspector ---------------- */
-function PipelineInspector({ active, stageIndex, result }) {
-  const done = !active && result;
   return (
     <div>
       <div style={{ display: "flex", alignItems: "center", gap: 2, marginBottom: 6 }}>
-        {STAGES.map((stage, i) => {
-          const isPast = done || i < stageIndex;
-          const isCurrent = active && i === stageIndex;
+        {nodes.map((node, i) => {
+          const isCurrent = active && i === nodes.length - 1;
+          const isPast = !isCurrent;
           return (
-            <React.Fragment key={stage.key}>
+            <React.Fragment key={`${node.key}-${i}`}>
               <motion.div
                 animate={isCurrent ? { scale: [1, 1.25, 1] } : {}}
                 transition={{ duration: 0.9, repeat: isCurrent ? Infinity : 0 }}
@@ -222,20 +234,16 @@ function PipelineInspector({ active, stageIndex, result }) {
                   height: 7,
                   width: 7,
                   borderRadius: "50%",
-                  background: isPast ? COLORS.cyan : isCurrent ? COLORS.purple : COLORS.border,
-                  boxShadow: isPast
-                    ? `0 0 8px ${COLORS.cyan}`
-                    : isCurrent
-                    ? `0 0 10px ${COLORS.purple}`
-                    : "none",
+                  background: isPast ? COLORS.cyan : COLORS.purple,
+                  boxShadow: isPast ? `0 0 8px ${COLORS.cyan}` : `0 0 10px ${COLORS.purple}`,
                   transition: "background 0.3s, box-shadow 0.3s",
                 }}
               />
-              {i < STAGES.length - 1 && (
+              {i < nodes.length - 1 && (
                 <div style={{ flex: 1, height: 1.5, position: "relative", background: COLORS.border, overflow: "hidden" }}>
                   <motion.div
                     initial={{ scaleX: 0 }}
-                    animate={{ scaleX: isPast || (isCurrent && false) ? 1 : 0 }}
+                    animate={{ scaleX: 1 }}
                     style={{
                       position: "absolute",
                       inset: 0,
@@ -252,12 +260,13 @@ function PipelineInspector({ active, stageIndex, result }) {
       </div>
 
       <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
-        {STAGES.map((stage, i) => {
-          const Icon = stage.icon;
-          const isPast = done || i < stageIndex;
-          const isCurrent = active && i === stageIndex;
+        {nodes.map((node, i) => {
+          const meta = NODE_META[node.key] || {};
+          const Icon = meta.icon || Layers;
+          const isCurrent = active && i === nodes.length - 1;
+          const isPast = !isCurrent;
           return (
-            <div key={stage.key} style={{ display: "flex", alignItems: "center", gap: 10, padding: "4px 0" }}>
+            <div key={`${node.key}-${i}`} style={{ display: "flex", alignItems: "center", gap: 10, padding: "4px 0" }}>
               <div
                 style={{
                   display: "flex",
@@ -266,7 +275,7 @@ function PipelineInspector({ active, stageIndex, result }) {
                   height: 18,
                   width: 18,
                   flexShrink: 0,
-                  color: isPast ? COLORS.cyan : isCurrent ? COLORS.purpleBright : COLORS.textMuted,
+                  color: isPast ? COLORS.cyan : COLORS.purpleBright,
                 }}
               >
                 {isPast ? <CheckCircle2 size={13} /> : <Icon size={12} />}
@@ -274,38 +283,51 @@ function PipelineInspector({ active, stageIndex, result }) {
               <span
                 style={{
                   fontSize: 12.5,
-                  color: isPast ? COLORS.cyanBright : isCurrent ? COLORS.purpleBright : COLORS.textMuted,
+                  color: isPast ? COLORS.cyanBright : COLORS.purpleBright,
                   transition: "color 0.3s",
                 }}
               >
-                {stage.label}
+                {node.label}
                 {isCurrent && (
                   <motion.span animate={{ opacity: [0.3, 1, 0.3] }} transition={{ duration: 1.1, repeat: Infinity }} style={{ marginLeft: 4 }}>
                     …
                   </motion.span>
                 )}
+                {node.key === "retrieve" || node.key === "decompose_retrieve" ? (
+                  <span style={{ color: COLORS.textMuted, marginLeft: 6 }}>
+                    {typeof node.data?.doc_count === "number" ? `(${node.data.doc_count} chunks)` : ""}
+                  </span>
+                ) : null}
+                {node.key === "grade_documents" && typeof node.data?.grading_passed === "boolean" ? (
+                  <span style={{ color: node.data.grading_passed ? COLORS.emerald : COLORS.rose, marginLeft: 6 }}>
+                    {node.data.grading_passed ? "passed" : "failed"}
+                  </span>
+                ) : null}
+                {node.key === "router" && node.data?.route_category ? (
+                  <span style={{ color: COLORS.textMuted, marginLeft: 6 }}>({node.data.route_category})</span>
+                ) : null}
               </span>
             </div>
           );
         })}
       </div>
 
-      {result && (
+      {summary && (
         <motion.div
           initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
           style={{ marginTop: 12, paddingTop: 12, borderTop: `1px solid ${COLORS.border}`, display: "flex", flexDirection: "column", gap: 8 }}
         >
           <Row label="Route">
-            <Pill color={COLORS.cyanBright} bg={COLORS.cyanDim}>{result.route_category || "n/a"}</Pill>
+            <Pill color={COLORS.cyanBright} bg={COLORS.cyanDim}>{summary.route_category || "n/a"}</Pill>
           </Row>
           <Row label="Injection guard">
-            <StatusBadge ok={!result.is_injection} okText="clear" badText="blocked" />
+            <StatusBadge ok={!summary.is_injection} okText="clear" badText="blocked" />
           </Row>
           <Row label="Scope guard">
-            <StatusBadge ok={!result.scope_flagged} okText="clear" badText="flagged" />
+            <StatusBadge ok={!summary.scope_flagged} okText="clear" badText="flagged" />
           </Row>
-          {result.from_cache && (
+          {summary.from_cache && (
             <Row label="Source">
               <Pill color={COLORS.amber} bg="rgba(251,191,36,0.12)">cache hit</Pill>
             </Row>
@@ -463,9 +485,12 @@ export default function RAGAgentUI() {
   const [uploadStage, setUploadStage] = useState(0);
   const [history, setHistory] = useState([]);
   const [sendPulse, setSendPulse] = useState(false);
+  // Priority 2: real per-node pipeline state, filled in as SSE "node"
+  // events arrive from /chat/stream - replaces the old fake stageIndex timer.
+  const [executedNodes, setExecutedNodes] = useState([]);
+  const [cacheHit, setCacheHit] = useState(false);
   const fileInputRef = useRef(null);
   const scrollRef = useRef(null);
-  const stageIndex = useStagedProgress(loading);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
@@ -550,20 +575,65 @@ export default function RAGAgentUI() {
     setMessages((m) => [...m, { role: "user", content: question }]);
     setLoading(true);
     setLastResult(null);
+    setExecutedNodes([]);
+    setCacheHit(false);
 
+    // Priority 2: /chat/stream sends real Server-Sent Events as the graph
+    // actually executes ({"type":"node",...} per node, then one
+    // {"type":"final"|"cache_hit"|"error",...}). fetch()'s streaming body
+    // reader is used instead of EventSource because EventSource can't send
+    // a POST body (needed for question + thread_id).
     try {
-      const res = await fetch(`${API_BASE}/chat`, {
+      const res = await fetch(`${API_BASE}/chat/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question, thread_id: threadId }),
       });
-      const data = await res.json();
-      if (!res.ok || typeof data.answer !== "string") {
-        throw new Error(data.detail || "The backend returned an unexpected response.");
+      if (!res.ok || !res.body) {
+        throw new Error("The backend returned an unexpected response.");
       }
-      setThreadId(data.thread_id);
-      setLastResult(data);
-      setMessages((m) => [...m, { role: "assistant", content: data.answer, citations: data.citations }]);
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let finalData = null;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        // SSE frames are separated by a blank line; each frame's payload
+        // line is "data: {...}". Keep any trailing partial frame in buffer.
+        const frames = buffer.split("\n\n");
+        buffer = frames.pop();
+
+        for (const frame of frames) {
+          const line = frame.trim();
+          if (!line.startsWith("data:")) continue;
+          const raw = line.slice(5).trim();
+          if (raw === "[DONE]") continue;
+
+          const event = JSON.parse(raw);
+          if (event.type === "node") {
+            setExecutedNodes((prev) => [...prev, { key: event.node, label: event.label, data: event.data }]);
+          } else if (event.type === "cache_hit") {
+            setCacheHit(true);
+            finalData = event;
+          } else if (event.type === "final") {
+            finalData = event;
+          } else if (event.type === "error") {
+            throw new Error(event.error || "Pipeline error");
+          }
+        }
+      }
+
+      if (!finalData || typeof finalData.answer !== "string") {
+        throw new Error("Stream ended without a final answer.");
+      }
+      setThreadId(finalData.thread_id);
+      setLastResult(finalData);
+      setMessages((m) => [...m, { role: "assistant", content: finalData.answer, citations: finalData.citations }]);
     } catch (err) {
       setMessages((m) => [...m, { role: "system", content: "Couldn't reach the backend. Check your connection and try again." }]);
     } finally {
@@ -742,7 +812,7 @@ export default function RAGAgentUI() {
                   <ThinkingWave />
                   <span style={{ fontSize: 12, color: COLORS.textMuted }}>Thinking…</span>
                 </div>
-                <PipelineInspector active stageIndex={stageIndex} result={null} />
+                <PipelineInspector active nodes={executedNodes} cacheHit={cacheHit} summary={null} />
               </motion.div>
             )}
 
@@ -758,7 +828,7 @@ export default function RAGAgentUI() {
                 <div style={{ marginBottom: 4, display: "flex", alignItems: "center", gap: 6, fontSize: 11, fontWeight: 500, letterSpacing: 1, textTransform: "uppercase", color: COLORS.textMuted }}>
                   <Layers size={12} /> Pipeline inspector
                 </div>
-                <PipelineInspector active={false} stageIndex={STAGES.length} result={lastResult} />
+                <PipelineInspector active={false} nodes={executedNodes} cacheHit={cacheHit} summary={lastResult} />
               </motion.div>
             )}
           </div>
