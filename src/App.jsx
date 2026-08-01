@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 
 const API_BASE = "https://ragagent-backend-643122500993.us-central1.run.app";
+
 const COLORS = {
   bg: "#08080f",
   sidebarBg: "#0b0b14",
@@ -50,7 +51,7 @@ const NODE_META = {
   generate: { icon: Database },
   citation: { icon: FileText },
   scope_guard: { icon: ShieldCheck },
-  out_of_scope: { icon: X },
+  out_of_scope: { icon: Search }, // Priority 4: real Tavily web search, not a fixed refusal anymore
   update_history: { icon: Layers },
 };
 
@@ -305,6 +306,11 @@ function PipelineInspector({ active, nodes, cacheHit, summary }) {
                 ) : null}
                 {node.key === "router" && node.data?.route_category ? (
                   <span style={{ color: COLORS.textMuted, marginLeft: 6 }}>({node.data.route_category})</span>
+                ) : null}
+                {node.key === "out_of_scope" ? (
+                  <span style={{ color: node.data?.used_web_search ? COLORS.cyanBright : COLORS.rose, marginLeft: 6 }}>
+                    {node.data?.used_web_search ? `(${node.data.doc_count} web results)` : "(no results found)"}
+                  </span>
                 ) : null}
               </span>
             </div>
