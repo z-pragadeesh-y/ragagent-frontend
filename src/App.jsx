@@ -536,7 +536,7 @@ export default function RAGAgentUI() {
       setThreadId(data.thread_id);
 
       const POLL_INTERVAL_MS = 2500;
-      const MAX_POLL_MS = 5 * 60 * 1000; // 5 min ceiling so a stuck poll doesn't run forever
+      const MAX_POLL_MS = 10 * 60 * 1000; // 10 min ceiling for large document processing
       const startTime = Date.now();
 
       // eslint-disable-next-line no-constant-condition
